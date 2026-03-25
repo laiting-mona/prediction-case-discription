@@ -1,0 +1,498 @@
+---
+title: "Your Report"
+output:
+  pdf_document:
+    latex_engine: xelatex
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning=FALSE, message=FALSE)
+library(tidyverse)
+library(ggplot2)
+library(broom)
+library(caret)
+library(randomForest)
+library(patchwork)
+library(GGally)
+library(scales)
+library(mgcv)
+library(tidyr)
+library(broom)
+library(knitr)
+library(kableExtra)
+library(fastDummies)
+
+```
+Preprocess
+```{r}
+df <- read_csv("sales-data.csv")
+
+set.seed(42)
+df_sample <- df |> sample_frac(0.02)
+
+num_vars <- c("temperature", "humidity", "distance_to_store", "sales")
+
+ggpairs(df_sample[num_vars],
+        upper = list(continuous = wrap("points", alpha = 0.3, size = 0.5)),
+        lower = list(continuous = "blank"),
+        diag  = list(continuous = wrap("densityDiag"))) +
+  theme_minimal(base_size = 12)
+```
+```{r}
+remove_outliers <- function(x) {
+  q1 <- quantile(x, 0.25, na.rm = TRUE)
+  q3 <- quantile(x, 0.75, na.rm = TRUE)
+  iqr <- q3 - q1
+  x >= (q1 - 1.5 * iqr) & x <= (q3 + 1.5 * iqr)
+}
+
+ 
+
+df_clean <- df %>%
+  filter(
+    remove_outliers(temperature),
+    remove_outliers(distance_to_store),
+    remove_outliers(sales),
+    sales > 0
+  )
+
+
+df_clean <- df %>%
+  filter(
+    remove_outliers(temperature),
+    remove_outliers(distance_to_store),
+    remove_outliers(sales)
+  )
+
+df_long <- df_clean %>%
+  pivot_longer(cols = all_of(num_vars), names_to = "variable", values_to = "value")
+
+ggplot(df_long, aes(x = value)) +
+  geom_histogram(
+    binwidth = 1, boundary = 0, closed = "right",
+    fill = "steelblue", color = "steelblue", alpha = 0.7
+  ) +
+  facet_wrap(~variable, scales = "free", ncol = 2) +
+  labs(title = "Distributions of Variables (Outliers Removed)",
+       x = "", y = "Count") +
+  theme_minimal(base_size = 14)
+
+percentage_drop <- 1 - nrow(df_clean) / nrow(df)
+
+print(paste0("Percentage of Observation Dropped: ", round(percentage_drop*100, 2), "%"))
+```
+
+1-1
+
+```{r}
+
+# Sampling 5%
+set.seed(42)
+df_sample <- df_clean |> sample_frac(0.05)
+
+# Select Building Type
+df_sample$building_type <- factor(df_sample$building_type, levels = c("dorm", "classroom", "gym", "office"))
+
+# Non-Parametric Regressiom
+ggplot(df_sample, aes(x = temperature, y = sales)) +
+  geom_point(alpha = 0.1, color = "gray60") +
+  geom_smooth(method = "loess", se = FALSE, color = "steelblue", size = 1) +
+  facet_wrap(~ building_type, ncol = 2) +
+  labs(
+    title = "Temperature vs Sales by Building Type (5% Sample, Loess)",
+    x = "Temperature (°C)",
+    y = "Daily Sales"
+  ) +
+  theme_minimal(base_size = 14)
+```
+```{r}
+df <- df_clean
+```
+
+```{r q1-2-weekday-weekend-sales, message=FALSE, warning=FALSE}
+library(dplyr)
+library(ggplot2)
+
+#TRUE FALSE To Integer
+df <- df |> mutate(weekend = as.integer(weekend))
+
+#Summary
+weekday_summary <- df |> 
+  group_by(building_type, weekend) |> 
+  summarise(mean_sales = mean(sales), .groups = "drop")
+
+#Plot
+ggplot(weekday_summary, aes(x = building_type, y = mean_sales, fill = factor(weekend))) +
+  geom_bar(stat = "identity", position = "dodge") +
+  scale_fill_manual(values = c("gray70", "steelblue"),
+                    labels = c("0 = Weekday", "1 = Weekend")) +
+  labs(title = "Average Sales by Weekday/Weekend for Each Building Type",
+       x = "Building Type",
+       y = "Average Daily Sales",
+       fill = "Weekend") +
+  theme_minimal(base_size = 14)
+```
+1-3
+```{r}
+# Select the Top 20% and Bottom 20%
+threshold_high <- quantile(df$sales, 0.80)
+threshold_low <- quantile(df$sales, 0.20)
+
+df <- df |> 
+  mutate(sales_group = case_when(
+    sales >= threshold_high ~ "Top 20%",
+    sales <= threshold_low ~ "Bottom 20%",
+    TRUE ~ NA_character_
+  )) |> 
+  filter(!is.na(sales_group))
+
+# Preprocessing
+plot_category_distribution <- function(df, var_name, title, x_label) {
+  df |> 
+    mutate({{ var_name }} := factor({{ var_name }})) |> 
+    group_by(sales_group, {{ var_name }}) |> 
+    summarise(n = n(), .groups = "drop") |> 
+    group_by(sales_group) |> 
+    mutate(pct = n / sum(n)) |> 
+    ggplot(aes(x = {{ var_name }}, y = pct, fill = sales_group)) +
+    geom_col(position = position_dodge(width = 0.9)) +
+    scale_y_continuous(labels = percent_format()) +
+    labs(title = title, x = x_label, y = "Percentage", fill = "Sales Group") +
+    theme_minimal(base_size = 14)
+}
+
+#Building Type
+
+plot_category_distribution(df, building_type, 
+                           title = "Building Type Distribution by Sales Group",
+                           x_label = "Building Type")
+
+
+# Indoor outdoor
+plot_category_distribution(df, indoor, 
+                           title = "Indoor vs Outdoor Distribution",
+                           x_label = "Indoor (1 = Yes)")
+
+#Weekend
+plot_category_distribution(df, weekend, 
+                           title = "Weekend vs Weekday Distribution",
+                           x_label = "Weekend (1 = Yes)")
+
+#Temperature
+ggplot(df, aes(x = sales_group, y = temperature, fill = sales_group)) +
+  geom_boxplot(width = 0.6, alpha = 0.7, outlier.shape = NA) +
+  stat_summary(fun = mean, geom = "point", shape = 20, size = 3, color = "black") +
+  labs(title = "Temperature Distribution by Sales Group",
+       x = "", y = "Temperature (°C)", fill = "Sales Group") +
+  theme_minimal(base_size = 14)
+```
+
+
+```{r}
+df <- df %>% mutate(building_type = as.factor(building_type))
+
+final_table <- df %>%
+  dummy_cols(select_columns = "building_type", remove_selected_columns = FALSE) %>%
+  {
+    df_dummy <- .
+
+    vars_to_compare <- c("temperature", "weekend", "indoor",
+                         "building_type_dorm",
+                         "building_type_office",
+                         "building_type_classroom",
+                         "building_type_gym")
+    
+    # Mean + SD
+    summary_stats <- df_dummy %>%
+      group_by(sales_group) %>%
+      summarise(across(all_of(vars_to_compare),
+                       list(mean = ~mean(.x, na.rm = TRUE),
+                            sd   = ~sd(.x, na.rm = TRUE)),
+                       .names = "{.col}_{.fn}")) %>%
+      pivot_longer(-sales_group,
+                   names_to = c("variable", ".value"),
+                   names_pattern = "(.+?)_(mean|sd)") %>%
+      pivot_wider(names_from = sales_group, 
+                  values_from = c(mean, sd), 
+                  names_glue = "{sales_group}_{.value}") %>%
+      rename_with(~gsub(" ", "", gsub("%", "pct", .x, fixed = TRUE)))
+
+    # t-test
+    t_test_results <- lapply(vars_to_compare, function(var) {
+      tryCatch({
+        t.test(df_dummy[[var]] ~ df_dummy$sales_group) %>%
+          tidy() %>%
+          mutate(variable = var) %>%
+          select(variable, statistic, p.value)
+      }, error = function(e) {
+        tibble(variable = var, statistic = NA_real_, p.value = NA_real_)
+      })
+    }) %>% bind_rows()
+
+    # Combine
+    summary_stats %>%
+      left_join(t_test_results, by = "variable") %>%
+      rename(t_stat = statistic, p_value = p.value) %>%
+      select(variable,
+             Top20pct_mean, Top20pct_sd,
+             Bottom20pct_mean, Bottom20pct_sd,
+             t_stat, p_value)
+  }
+
+# Output
+if (knitr::is_latex_output()) {
+  final_table %>%
+    mutate(p_value = format.pval(p_value, digits = 3, eps = .Machine$double.eps)) %>%
+    kable(format = "latex", booktabs = TRUE, digits = 3,
+          caption = "Table 1. Comparison of Top 20% vs Bottom 20% Sales Days") %>%
+    kable_styling(latex_options = c("hold_position", "striped"))
+} else {
+  final_table %>%
+    mutate(p_value = signif(p_value, digits = 3)) %>%
+    kable(format = "html", digits = 3,
+          caption = "Table 1. Comparison of Top 20% vs Bottom 20% Sales Days") %>%
+    kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover"))
+}
+
+```
+
+
+To Latex
+```{r}
+library(dplyr)
+library(tidyr)
+library(janitor)
+library(broom)
+library(kableExtra)
+
+df <- df %>% mutate(building_type = as.factor(building_type))
+
+df_dummy <- df %>%
+  dummy_cols(select_columns = "building_type", remove_selected_columns = FALSE)
+
+vars_to_compare <- c("temperature", "weekend", "indoor",
+                     "building_type_dorm",
+                     "building_type_office",
+                     "building_type_classroom",
+                     "building_type_gym")
+
+final_table <- {
+  summary_stats <- df_dummy %>%
+    group_by(sales_group) %>%
+    summarise(across(all_of(vars_to_compare),
+                     list(mean = ~mean(.x, na.rm = TRUE),
+                          sd = ~sd(.x, na.rm = TRUE)),
+                     .names = "{.col}_{.fn}")) %>%
+    pivot_longer(-sales_group,
+                 names_to = c("variable", ".value"),
+                 names_pattern = "(.+?)_(mean|sd)") %>%
+    pivot_wider(names_from = sales_group, 
+                values_from = c(mean, sd), 
+                names_glue = "{sales_group}_{.value}") %>%
+    rename_with(~gsub(" ", "", gsub("%", "pct", .x, fixed = TRUE)))
+
+  t_test_results <- lapply(vars_to_compare, function(var) {
+    tryCatch({
+      t.test(df_dummy[[var]] ~ df_dummy$sales_group) %>%
+        tidy() %>%
+        mutate(variable = var) %>%
+        select(variable, statistic, p.value)
+    }, error = function(e) {
+      tibble(variable = var, statistic = NA_real_, p.value = NA_real_)
+    })
+  }) %>% bind_rows()
+
+  summary_stats %>%
+    left_join(t_test_results, by = "variable") %>%
+    rename(t_stat = statistic, p_value = p.value)
+}
+
+cleaned_table <- final_table %>%
+  rename(
+    Variable = variable,
+    Mean1 = Top20pct_mean,
+    SD1 = Top20pct_sd,
+    Mean0 = Bottom20pct_mean,
+    SD0 = Bottom20pct_sd
+  ) %>%
+  mutate(
+    Diff = round(Mean1 - Mean0, 3),
+    p_value = format.pval(p_value, digits = 3, eps = 0.001)
+  )
+
+var_name_map <- c(
+  "temperature" = "Temperature (°C)",
+  "weekend" = "Weekend",
+  "indoor" = "Indoor",
+  "building_type_dorm" = "% Dorm",
+  "building_type_office" = "% Office",
+  "building_type_classroom" = "% Classroom",
+  "building_type_gym" = "% Gym"
+)
+cleaned_table$Variable <- recode(cleaned_table$Variable, !!!var_name_map)
+
+cleaned_table %>%
+  select(Variable,
+         Mean1, SD1,
+         Mean0, SD0,
+         Diff, p_value) %>%
+  setNames(c("Variable", "Mean", "SD", "Mean", "SD", "Diff", "p-value")) %>%
+  kable(format = "html",
+        booktabs = TRUE,
+        align = "lcccccc",
+        caption = "Table 1. Comparison of Top 20% vs Bottom 20% Sales Days") %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover")) %>%
+  add_header_above(c(" " = 1, "Top 20%" = 2, "Bottom 20%" = 2, "Comparison" = 2))
+
+```
+
+Question2:
+2-1
+```{r}
+set.seed(123)
+train_control <- trainControl(method = "cv", number = 10)
+lm_cv <- train(sales ~ temperature + humidity + distance_to_store + indoor +
+                 weekend + club_activity_day + building_type,
+               data = df, method = "lm", trControl = train_control)
+
+lm_cv$results$RMSE^2
+```
+
+```{r}
+lm_model <- lm(sales ~ temperature + humidity + distance_to_store + indoor +
+                 weekend + club_activity_day + building_type,
+               data = df)
+
+df$residuals <- resid(lm_model)
+
+ggplot(df, aes(x = residuals)) +
+  geom_histogram(bins = 50, fill = "tomato", color = "white") +
+  labs(title = "Residual Distribution - Linear Model", x = "Residual", y = "Count")
+
+```
+
+2-3
+```{r}
+library(caret)
+library(ranger)
+library(data.table)
+
+rf_model <- ranger(
+  sales ~ temperature + humidity + distance_to_store + indoor +
+    weekend + club_activity_day + building_type,
+  data = df,
+  num.trees = 200,
+  importance = "impurity"
+)
+
+rf_pred_test <- predict(rf_model, data = df)$predictions
+rf_residuals <- df$sales - rf_pred_test
+
+ggplot(data.frame(residual = rf_residuals), aes(x = residual)) +
+  geom_histogram(bins = 50, fill = "skyblue", color = "white") +
+  labs(title = "Residual Distribution - Random Forest (Test Set)",
+       x = "Residual", y = "Frequency")
+
+```
+
+2-4
+```{r}
+#importance
+importance_df <- data.frame(
+  Variable = names(rf_model$variable.importance),
+  Importance = rf_model$variable.importance
+)
+
+# Plot
+library(ggplot2)
+ggplot(importance_df, aes(x = reorder(Variable, Importance), y = Importance)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Random Forest Feature Importance Variables",
+       x = "Variable", y = "Importance Score") +
+  theme_minimal()
+
+```
+
+Question 3
+
+3-1
+```{r}
+# read data and predict
+future_df <- read_csv("candidate-location.csv") |> 
+  select(-any_of("near_gym"))
+
+future_df$building_type <- as.numeric(as.factor(future_df$building_type))
+
+predictors <- c("temperature", "humidity", "distance_to_store", "indoor", 
+                "weekend", "club_activity_day", "building_type")
+
+future_df$predicted_sales <- predict(rf_model, data = future_df[, predictors])$predictions
+
+# to yearly sales
+future_df <- future_df |> 
+  mutate(predicted_year_sales = predicted_sales * 365)
+
+# select top3
+building_labels <- c("classroom", "dorm", "gym", "office")
+
+top3 <- future_df |> 
+  arrange(desc(predicted_year_sales)) |> 
+  slice(1:3) |> 
+  mutate(rank = row_number(),
+         building_type = building_labels[building_type]) |> 
+  select(rank, location_id, predicted_year_sales, 
+         building_type, indoor, distance_to_store)
+
+
+# output
+top3 |> 
+  kable(digits = 0, caption = "Top 3 Candidate Locations by Predicted Annual Sales") |> 
+  kable_styling(full_width = FALSE)
+
+```
+
+3-2
+```{r}
+annual_sales <- future_df |> 
+  group_by(location_id) |> 
+  summarise(total_predicted_sales = sum(predicted_sales), .groups = "drop")
+
+top100 <- annual_sales |> 
+  arrange(desc(total_predicted_sales)) |> 
+  slice(1:100)
+
+summary(top100$total_predicted_sales)
+
+low100 <- annual_sales |> 
+  arrange(total_predicted_sales) |> 
+  slice(1:100)
+
+summary(low100$total_predicted_sales)
+```
+
+
+3-3
+```{r}
+top300_human <- future_df |> 
+  distinct(location_id, distance_to_store) |> 
+  arrange(desc(distance_to_store)) |> 
+  slice(1:300)
+
+top300_model <- annual_sales |> 
+  arrange(desc(total_predicted_sales)) |> 
+  slice(1:300)
+
+human_profit <- annual_sales |> 
+  filter(location_id %in% top300_human$location_id) |> 
+  summarise(total = sum(total_predicted_sales)) |> pull(total)
+
+model_profit <- top300_model |> 
+  summarise(total = sum(total_predicted_sales)) |> pull(total)
+
+human_profit; model_profit
+model_profit - human_profit
+```
+
+Question 4: Left for you
